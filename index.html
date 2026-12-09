@@ -709,6 +709,9 @@ var adStartedAt = 0; // quando o anúncio/carregamento atual começou (ms)
 var adTimeTotalSec = 0; // tempo já gasto em anúncios desde a última sintonia — nunca vira motivo de pulo
 var advancePending = false; // um avanço de fila está esperando o anúncio/carregamento acabar
 var hardSyncDeferred = false; // uma ressincronia foi adiada porque o player está em anúncio/carregando
+var failedVideoIds = {}; // vídeos que já falharam neste aparelho (bloqueados, removidos, travados): nunca tentar de novo — insistir neles era o que deixava a rádio muda
+var stuckSince = 0; // desde quando o player está sem tocar o vídeo esperado (travamento de verdade, não anúncio)
+var apiRetryDone = false; // a API do YouTube já teve uma segunda chance de carregar
 
 var audioEl = document.getElementById("voiceAudio");
 var ytPlayer = null, ytReady = false, pendingLoad = null;
@@ -730,6 +733,17 @@ function fadeVolumeTo(target) {
 function loadSongAt(song, startSec, vol) {
   loadedId = song.videoId;
   songEnded = false;
+  stuckSince = 0;
+  if (failedVideoIds[song.videoId]) {
+    // Este vídeo já falhou neste aparelho: não carrega de novo. Se ele é a
+    // música da vez, pula direto para o próximo item da fila.
+    var curF = current();
+    if (playing && curF && curF.type === "song" && curF.song.videoId === song.videoId) {
+      songEnded = true;
+      window.setTimeout(function () { if (playing && mode.kind === "live") advance(true); }, 60);
+    }
+    return;
+  }
   var start = Math.max(0, Math.floor(startSec));
   if (ytReady && ytPlayer) {
     volume = vol;
@@ -750,6 +764,7 @@ function startItemAt(idx, offset) {
   var cur = items[idx];
   if (!cur) return;
   pos = idx;
+  stuckSince = 0;
   itemWallStart = Date.now();
   itemOffsetStart = Math.max(0, offset || 0);
   if (cur.type === "song") {
@@ -915,14 +930,29 @@ function goLive() {
   mode = { kind: "live" };
   started = true;
   playing = true;
+  if (!ytReady && !apiRetryDone) {
+    // Se a API do YouTube não chegou (conexão falhou no carregamento),
+    // ela ganha uma segunda chance em alguns segundos — sem player,
+    // nenhuma música toca.
+    apiRetryDone = true;
+    window.setTimeout(function () {
+      if (ytReady) return;
+      if (window.YT && window.YT.Player) createYTPlayer();
+      else injectYTApi();
+    }, 8000);
+  }
   syncLive(true); // entrada: sintonia forçada, ainda não há anúncio em andamento para preservar
 }
-function advance() {
+function advance(force) {
   if (mode.kind !== "live") return;
   // Anúncio ou carregamento em andamento: a fila NÃO avança agora.
   // Espera o player liberar e tenta de novo — avançar no meio do anúncio
   // recarregaria o vídeo, cortaria o anúncio e bagunçaria a fila.
-  if (refreshAdFlag()) {
+  // force=true é só da recuperação de erro/travamento (onError e a
+  // vigilância): ali o vídeo esperado está MORTO, não em anúncio — sem
+  // forçar, a própria proteção de anúncio engolia o erro e a rádio
+  // ficava em silêncio para sempre.
+  if (!force && refreshAdFlag()) {
     if (!advancePending) {
       advancePending = true;
       window.setTimeout(function () {
@@ -1016,6 +1046,64 @@ function resyncCheck() {
   timelineKey = lp.key;
   holdUntil = 0;
   startItemAt(lp.index, lp.offset);
+}
+
+// ---------------------------------------------------------------------------
+// Vigilância de reprodução (1x por segundo): anúncio de verdade NÃO é
+// travamento. Anúncio é OUTRO vídeo no player, com duração própria e
+// andando — esse ninguém corta, nunca. Travamento é o vídeo ESPERADO
+// parado em "carregando"/"não iniciado" sem nunca tocar (vídeo bloqueado
+// para incorporação, removido, conexão morta no meio do carregamento).
+// Antes desta vigilância, toda a proteção de anúncio tratava o
+// travamento como se fosse um anúncio eterno: o erro era engolido, a
+// fila nunca avançava e a rádio ficava muda até a grade virar — foi
+// esse o "não tá tocando nada". Agora: 12 segundos sem o vídeo esperado
+// tocar = vídeo morto; ele é marcado, pulado, e a rádio continua.
+// ---------------------------------------------------------------------------
+function playerHealthy() {
+  var expectedId = expectedPlayerId();
+  if (!expectedId) return true;
+  try {
+    var vd = ytPlayer.getVideoData ? ytPlayer.getVideoData() : null;
+    var vid = vd && vd.video_id ? vd.video_id : null;
+    if (vid && vid !== expectedId) {
+      var d = ytPlayer.getDuration ? ytPlayer.getDuration() : 0;
+      return d > 0; // anúncio real no player, com duração própria: saudável, não mexer
+    }
+    return ytPlayer.getPlayerState() === 1; // PLAYING com o vídeo esperado
+  } catch (e) { return true; }
+}
+function playbackWatchdog() {
+  if (mode.kind !== "live" || !playing || !items.length) { stuckSince = 0; return; }
+  var cur = current();
+  if (!cur) { stuckSince = 0; return; }
+  if (!ytReady || !ytPlayer) {
+    // A API do YouTube ainda não chegou neste aparelho: a fala do locutor
+    // toca pelo áudio local mesmo assim, mas um item de música sem player
+    // por mais de 15s é pulado — a rádio não fica muda esperando.
+    if (cur.type === "song") {
+      if (!stuckSince) { stuckSince = Date.now(); return; }
+      if (Date.now() - stuckSince > 15000) { stuckSince = 0; advance(true); }
+    } else {
+      stuckSince = 0;
+    }
+    return;
+  }
+  if (playerHealthy()) { stuckSince = 0; return; }
+  if (!stuckSince) { stuckSince = Date.now(); return; }
+  if (Date.now() - stuckSince < 12000) return;
+  stuckSince = 0;
+  if (cur.type === "song") {
+    failedVideoIds[cur.song.videoId] = true;
+    songEnded = true;
+    songShielded = true;
+    render();
+    advance(true);
+  } else if (bedSong) {
+    // A fala do locutor segue no áudio local; só a música de fundo morreu.
+    failedVideoIds[bedSong.videoId] = true;
+    loadNextBed();
+  }
 }
 
 audioEl.addEventListener("ended", function () { if (playing) advance(); });
@@ -1129,8 +1217,21 @@ if ("mediaSession" in navigator) {
 // YouTube IFrame API — o palco mostra só o vídeo (ampliado, com as faixas
 // do YouTube fora do quadro); música sem clipe mostra só a capa.
 // ---------------------------------------------------------------------------
+// Próxima música de fundo durante uma fala: a seguinte da linha do
+// tempo que ainda não falhou neste aparelho.
+function loadNextBed() {
+  var nxt = -1, i;
+  for (i = bedItemIndex + 1; i < items.length; i++) if (items[i].type === "song" && !failedVideoIds[items[i].song.videoId]) { nxt = i; break; }
+  if (nxt < 0) for (i = 0; i < items.length; i++) if (items[i].type === "song" && !failedVideoIds[items[i].song.videoId]) { nxt = i; break; }
+  if (nxt >= 0) {
+    bedItemIndex = nxt;
+    bedSong = items[nxt].song;
+    bedStart0 = -(audioEl.currentTime || 0);
+    loadSongAt(bedSong, 0, DUCK_VOLUME);
+  }
+}
 function createYTPlayer() {
-  if (!window.YT || !window.YT.Player) return;
+  if (ytPlayer || !window.YT || !window.YT.Player) return;
   ytPlayer = new window.YT.Player("ytHost", {
     playerVars: { autoplay: 0, controls: 0, disablekb: 1, modestbranding: 1, rel: 0, playsinline: 1, iv_load_policy: 3 },
     events: {
@@ -1169,15 +1270,7 @@ function createYTPlayer() {
           if (cur.type === "voice" || cur.type === "jingle") {
             // A música de fundo acabou no meio da fala: entra a próxima
             // música da linha do tempo, ainda baixinho, sem parar o locutor.
-            var nxt = -1, i;
-            for (i = bedItemIndex + 1; i < items.length; i++) if (items[i].type === "song") { nxt = i; break; }
-            if (nxt < 0) for (i = 0; i < items.length; i++) if (items[i].type === "song") { nxt = i; break; }
-            if (nxt >= 0) {
-              bedItemIndex = nxt;
-              bedSong = items[nxt].song;
-              bedStart0 = -(audioEl.currentTime || 0);
-              loadSongAt(bedSong, 0, DUCK_VOLUME);
-            }
+            loadNextBed();
           } else {
             // A música acabou neste aparelho: marca e segura. NÃO chama
             // seek nem recarrega este vídeo — ele só sai de cena quando o
@@ -1209,32 +1302,50 @@ function createYTPlayer() {
       onError: function () {
         var cur = current();
         if (!cur) return;
-        if (refreshAdFlag()) return; // erro durante anúncio/carregamento não avança nem recarrega nada
+        // Erro no meio de um anúncio de verdade (outro vídeo no player,
+        // com duração própria): não é a música que falhou — não mexe.
+        if (endingIsAd()) { refreshAdFlag(); return; }
         if (cur.type === "voice" || cur.type === "jingle") {
-          // Música de fundo falhou: tenta uma vez só por vídeo. Recarregar o
-          // mesmo vídeo a cada erro virava outro loop de reinício.
-          if (bedSong && bedErrorId !== bedSong.videoId) {
+          // Música de fundo falhou: tenta uma vez só por vídeo. Se falhar
+          // de novo, marca o vídeo como morto e troca a cama pela próxima
+          // música. Antes, este erro caía na proteção de "anúncio ou
+          // carregando" e era engolido — a fala acabava e vinha o silêncio.
+          if (bedSong && bedErrorId !== bedSong.videoId && !failedVideoIds[bedSong.videoId]) {
             bedErrorId = bedSong.videoId;
             loadedId = null;
             loadSongAt(bedSong, bedStart0 + (audioEl.currentTime || 0), DUCK_VOLUME);
+          } else if (bedSong) {
+            failedVideoIds[bedSong.videoId] = true;
+            loadNextBed();
           }
         } else if (playing) {
+          // A música da vez não toca neste aparelho (vídeo bloqueado para
+          // incorporação, removido ou restrito): marca como morto e pula
+          // para a próxima, na hora. Era ESTE o silêncio sem fim: o erro
+          // chegava com o player em "carregando", a proteção de anúncio
+          // devolvia sem fazer nada, e ninguém avançava a fila nunca mais.
+          failedVideoIds[cur.song.videoId] = true;
           songEnded = true;
-          advance();
+          songShielded = true;
+          render();
+          advance(true);
         }
       }
     }
   });
+}
+function injectYTApi() {
+  var tag = document.createElement("script");
+  tag.src = "https://www.youtube.com/iframe_api";
+  tag.async = true;
+  document.head.appendChild(tag);
 }
 if (window.YT && window.YT.Player) {
   createYTPlayer();
 } else {
   var prevReady = window.onYouTubeIframeAPIReady;
   window.onYouTubeIframeAPIReady = function () { if (prevReady) prevReady(); createYTPlayer(); };
-  var tag = document.createElement("script");
-  tag.src = "https://www.youtube.com/iframe_api";
-  tag.async = true;
-  document.head.appendChild(tag);
+  injectYTApi();
 }
 
 // ---------------------------------------------------------------------------
@@ -1440,6 +1551,7 @@ window.setInterval(function () {
   }
   resyncTick += 1;
   if (resyncTick % 4 === 0) resyncCheck();
+  playbackWatchdog();
   render();
 }, 1000);
 
