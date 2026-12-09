@@ -236,24 +236,7 @@
       <section class="block" aria-label="Grade de programação">
         <h2>Grade do dia</h2>
         <ol class="grade" id="gradeList"></ol>
-        <p class="note">Entre um programa e outro, a troca leva cerca de 2 minutos: despedida de quem sai, a música de abertura do programa que entra, a abertura falada dele, e o próximo programa começa. Nos intervalos — no meio dos programas e nas trocas — toca também o jingle de fim de ano, com os seis locutores cantando as felicitações de Ano Novo.</p>
-      </section>
-
-      <!-- Programas -->
-      <section class="block" aria-label="Programas e locutores">
-        <h2>Programas e locutores</h2>
-        <p class="intro">Cada locutor tem sua voz padrão, que não muda nunca, e suas próprias escolhas de música. Cada programa abre com uma música do seu estilo: o Só Toca Tops, por exemplo, abre com “Meu Pedaço de Pecado”, do João Gomes. E quando o locutor fala, a música não para: ela abaixa bem baixinho, pra você ouvir ele direito — e, quando ele para de falar, ela sobe de novo. No ar, eles falam a hora certa de verdade, conversam com brincadeiras do momento do dia e apresentam algumas músicas pelo nome antes de tocar. Quem entra ouve o que está na grade naquele horário.</p>
-        <div class="grid" id="programGrid"></div>
-      </section>
-
-      <!-- Jingle de fim de ano -->
-      <section class="block" aria-label="Jingle de fim de ano">
-        <h2>Jingle de fim de ano</h2>
-        <p class="intro">Os seis locutores da Rádio Estação Progresso cantando as felicitações de Ano Novo — cada um na sua voz padrão, um verso rimado por locutor, todos terminando em “Feliz Ano Novo”. O jingle toca nos intervalos da programação: no meio dos programas e nas trocas de um programa para outro.</p>
-        <div class="controls">
-          <button type="button" class="btn-live" id="jingleBtn">▶ Ouvir o jingle</button>
-        </div>
-        <ol class="jinglelist" id="jingleList"></ol>
+        <p class="note">A programação segue o relógio, igual a uma rádio de verdade: quem entra ouve o programa no ponto em que ele está no ar — a música e a fala do locutor já no meio, nunca do começo.</p>
       </section>
 
       <!-- Solicitações -->
@@ -266,7 +249,7 @@
       <footer>
         <p class="brand font-display">RÁDIO ESTAÇÃO <span class="accent">PROGRESSO</span></p>
         <p class="creator font-dial">Criador: João Vitor Pereira</p>
-        <p class="font-dial">No palco, só o vídeo da música — e, quando a música não tem clipe, só a capa. As vozes dos locutores são o padrão fixo desta estação.</p>
+        <p class="font-dial">Rádio Estação Progresso: a rádio que está com você e você não esquece.</p>
       </footer>
     </main>
 <script>
@@ -277,38 +260,62 @@ var SILENT_START = 11 * 60, SILENT_END = 12 * 60, TRANSITION_MINUTES = 2;
 var FULL_VOLUME = 100, DUCK_VOLUME = 15;
 
 // ---------------------------------------------------------------------------
-// Dados da estação: helpers (mesma lógica da versão original)
+// Relógio da estação: tudo segue o horário de Brasília (America/Sao_Paulo),
+// igual a uma rádio de verdade. Quem entra, entra no ponto em que a
+// programação está naquele instante — nunca do começo.
+// ---------------------------------------------------------------------------
+var spFmt = new Intl.DateTimeFormat("en-US", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+function spParts(date) {
+  var map = {}, arr = spFmt.formatToParts(date), i;
+  for (i = 0; i < arr.length; i++) map[arr[i].type] = arr[i].value;
+  var H = parseInt(map.hour, 10) % 24, M = parseInt(map.minute, 10), S = parseInt(map.second, 10);
+  return {
+    hour: H, minute: M, second: S,
+    secOfDay: H * 3600 + M * 60 + S + date.getMilliseconds() / 1000,
+    dateKey: map.year + "-" + map.month + "-" + map.day
+  };
+}
+function pad2(n) { return String(n).padStart(2, "0"); }
+function fmtClockSP(sp) { return pad2(sp.hour) + ":" + pad2(sp.minute) + ":" + pad2(sp.second); }
+function fmtRange(p) {
+  function f(min) { return pad2(Math.floor(min / 60)) + ":" + pad2(min % 60); }
+  return f(p.startMin) + " – " + f(p.endMin);
+}
+function coverSrc(song) { return "assets/covers/" + song.videoId + ".jpg"; }
+
+// ---------------------------------------------------------------------------
+// Dados da estação: helpers
 // ---------------------------------------------------------------------------
 function segmentOf(program, kind) {
   for (var i = 0; i < program.segments.length; i++) if (program.segments[i].kind === kind) return program.segments[i];
   return null;
 }
 function segmentsOf(program, kind) { return program.segments.filter(function (s) { return s.kind === kind; }); }
-function horaSegmentAt(program, date) {
-  var h = date.getHours();
+function horaSegmentForHour(program, hr) {
   for (var i = 0; i < program.segments.length; i++) {
     var s = program.segments[i];
-    if (s.kind === "hora" && s.hour === h) return s;
+    if (s.kind === "hora" && s.hour === hr) return s;
   }
   return segmentOf(program, "hora");
 }
-function minutesOf(date) { return date.getHours() * 60 + date.getMinutes() + date.getSeconds() / 60; }
-function slotAt(date) {
-  var m = minutesOf(date), i, p;
-  var midnight = null;
-  for (i = 0; i < PROGRAMS.length; i++) if (PROGRAMS[i].startMin === 0) midnight = PROGRAMS[i];
-  if (midnight && m >= 24 * 60 - TRANSITION_MINUTES) {
-    var prev = null;
-    for (i = 0; i < PROGRAMS.length; i++) if (PROGRAMS[i].endMin === 24 * 60) prev = PROGRAMS[i];
-    return { kind: "transition", from: prev, to: midnight };
+function slotAt(sp) {
+  var m = sp.secOfDay / 60, i, p;
+  // Primeiro as janelas de transição (últimos 2 minutos antes de cada
+  // programa): despedida de quem sai e abertura de quem entra.
+  for (i = 0; i < PROGRAMS.length; i++) {
+    p = PROGRAMS[i];
+    var inWindow = p.startMin === 0
+      ? m >= 24 * 60 - TRANSITION_MINUTES
+      : (m >= p.startMin - TRANSITION_MINUTES && m < p.startMin);
+    if (inWindow) {
+      var from = null;
+      var prevEnd = p.startMin === 0 ? 24 * 60 : p.startMin;
+      for (var j = 0; j < PROGRAMS.length; j++) if (PROGRAMS[j].endMin === prevEnd) from = PROGRAMS[j];
+      return { kind: "transition", from: from, to: p };
+    }
   }
   for (i = 0; i < PROGRAMS.length; i++) {
     p = PROGRAMS[i];
-    if (m >= p.startMin - TRANSITION_MINUTES && m < p.startMin) {
-      var from = null;
-      for (var j = 0; j < PROGRAMS.length; j++) if (PROGRAMS[j].endMin === p.startMin) from = PROGRAMS[j];
-      return { kind: "transition", from: from, to: p };
-    }
     if (m >= p.startMin && m < p.endMin) return { kind: "program", program: p };
   }
   if (m >= SILENT_START && m < SILENT_END) return { kind: "silence" };
@@ -316,161 +323,211 @@ function slotAt(date) {
   for (i = 0; i < PROGRAMS.length; i++) if (PROGRAMS[i].startMin > m) { next = PROGRAMS[i]; break; }
   return { kind: "offair", next: next || PROGRAMS[0] };
 }
-function transitionEndsAt(date, to) {
-  var end = new Date(date);
-  if (to.startMin === 0) { end.setHours(24, 0, 0, 0); return end; }
-  end.setHours(Math.floor(to.startMin / 60), to.startMin % 60, 0, 0);
-  return end;
-}
-function fmtClock(date) {
-  return date.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-}
-function fmtRange(p) {
-  function f(min) { return String(Math.floor(min / 60)).padStart(2, "0") + ":" + String(min % 60).padStart(2, "0"); }
-  return f(p.startMin) + " – " + f(p.endMin);
-}
-function coverSrc(song) { return "assets/covers/" + song.videoId + ".jpg"; }
 
 // ---------------------------------------------------------------------------
-// Rotação de um programa, no padrão de rádio — e sem repetir: as falas de
-// conversa giram por todas as gravadas; as músicas saem de um sorteio sem
-// reposição; João Gomes, Marília Mendonça e Pabllo Vittar têm presença
-// garantida em todo ciclo, em ritmo normal, sem exagero.
+// Durações conhecidas: as falas usam a duração real de cada áudio gravado
+// (em segundos); cada música usa a duração REAL do vídeo dela no YouTube
+// (tabela SONG_DUR, em segundos). Isto é o coração do "ao vivo": a linha
+// do tempo soma durações verdadeiras, então o segundo em que quem entra
+// cai dentro da música é um segundo que existe no vídeo — nunca além do
+// fim dele. (A versão anterior somava uma duração inventada de 3:10–4:19
+// por música; vídeos mais curtos que isso, como o de "Meu Pedaço de
+// Pecado", de 2:40, acabavam antes da hora, e o avanço + a ressincronia
+// faziam a mesma música recomeçar em loop.)
 // ---------------------------------------------------------------------------
-var rotations = {};
-function rotationOf(program) {
-  var rot = rotations[program.id];
-  if (!rot) { rot = { bag: [], lastSongId: null, conversaIdx: 0 }; rotations[program.id] = rot; }
-  return rot;
+var VOICE_DUR = {
+  "eliana-abertura.mp3": 31.3, "eliana-bloco.mp3": 13.0, "eliana-conversa1.mp3": 17.7, "eliana-conversa2.mp3": 18.9, "eliana-conversa3.mp3": 19.8, "eliana-conversa4.mp3": 15.1, "eliana-conversa5.mp3": 17.1, "eliana-conversa6.mp3": 27.3, "eliana-conversa7.mp3": 27.4, "eliana-despedida.mp3": 17.5, "eliana-hora.mp3": 10.4, "eliana-hora3.mp3": 10.3, "eliana-hora4.mp3": 9.4, "eliana-hora5.mp3": 11.2, "eliana-hora6.mp3": 11.1, "eliana-hora7.mp3": 11.4, "eliana-jingle.mp3": 11.5, "eliana-slogan.mp3": 5.5, "eliana-social.mp3": 3.9,
+  "heitor-abertura.mp3": 46.0, "heitor-bloco.mp3": 17.0, "heitor-conversa1.mp3": 11.9, "heitor-conversa2.mp3": 23.3, "heitor-conversa3.mp3": 10.8, "heitor-conversa4.mp3": 13.5, "heitor-conversa5.mp3": 11.2, "heitor-conversa6.mp3": 34.0, "heitor-conversa7.mp3": 35.1, "heitor-despedida.mp3": 12.1, "heitor-hora.mp3": 9.6, "heitor-hora20.mp3": 10.6, "heitor-hora21.mp3": 9.9, "heitor-hora22.mp3": 12.2, "heitor-hora23.mp3": 12.5, "heitor-intro-para.mp3": 10.7, "heitor-jingle.mp3": 11.8, "heitor-slogan.mp3": 4.8, "heitor-social.mp3": 3.5,
+  "joao-abertura.mp3": 42.8, "joao-bloco.mp3": 9.7, "joao-conversa1.mp3": 14.2, "joao-conversa2.mp3": 13.4, "joao-conversa3.mp3": 12.3, "joao-conversa4.mp3": 12.6, "joao-conversa5.mp3": 11.4, "joao-conversa6.mp3": 35.9, "joao-conversa7.mp3": 34.0, "joao-despedida.mp3": 13.2, "joao-hora.mp3": 11.2, "joao-hora12.mp3": 16.4, "joao-hora13.mp3": 10.9, "joao-hora14.mp3": 13.0, "joao-intro-evidencias.mp3": 12.6, "joao-jingle.mp3": 11.7, "joao-slogan.mp3": 5.0, "joao-social.mp3": 3.6,
+  "lia-abertura.mp3": 39.5, "lia-bloco.mp3": 9.7, "lia-conversa1.mp3": 12.4, "lia-conversa2.mp3": 13.8, "lia-conversa3.mp3": 12.0, "lia-conversa4.mp3": 10.9, "lia-conversa5.mp3": 12.8, "lia-conversa6.mp3": 33.0, "lia-conversa7.mp3": 36.4, "lia-despedida.mp3": 12.2, "lia-hora.mp3": 10.6, "lia-hora15.mp3": 10.3, "lia-hora16.mp3": 11.6, "lia-hora17.mp3": 13.0, "lia-hora18.mp3": 13.6, "lia-hora19.mp3": 10.5, "lia-intro-ko.mp3": 9.6, "lia-jingle.mp3": 11.0, "lia-slogan.mp3": 5.6, "lia-social.mp3": 3.6,
+  "vitor-abertura.mp3": 38.4, "vitor-bloco.mp3": 14.1, "vitor-conversa1.mp3": 17.4, "vitor-conversa2.mp3": 14.2, "vitor-conversa3.mp3": 14.3, "vitor-conversa4.mp3": 14.4, "vitor-conversa5.mp3": 16.2, "vitor-conversa6.mp3": 31.4, "vitor-conversa7.mp3": 27.1, "vitor-despedida.mp3": 16.7, "vitor-hora.mp3": 11.2, "vitor-hora0.mp3": 11.0, "vitor-hora1.mp3": 13.2, "vitor-hora2.mp3": 11.2, "vitor-intro-mariah.mp3": 13.5, "vitor-jingle.mp3": 12.3, "vitor-slogan.mp3": 4.9, "vitor-social.mp3": 3.4,
+  "vitoria-abertura.mp3": 34.8, "vitoria-bloco.mp3": 8.6, "vitoria-conversa1.mp3": 13.0, "vitoria-conversa2.mp3": 14.2, "vitoria-conversa3.mp3": 11.4, "vitoria-conversa4.mp3": 11.9, "vitoria-conversa5.mp3": 13.4, "vitoria-conversa6.mp3": 36.2, "vitoria-conversa7.mp3": 31.4, "vitoria-despedida.mp3": 11.2, "vitoria-hora.mp3": 9.4, "vitoria-hora10.mp3": 13.1, "vitoria-hora8.mp3": 10.7, "vitoria-hora9.mp3": 9.9, "vitoria-intro-leao.mp3": 13.2, "vitoria-intro-senha.mp3": 18.7, "vitoria-jingle.mp3": 13.0, "vitoria-slogan.mp3": 5.4, "vitoria-social.mp3": 3.6
+};
+function voiceDuration(seg) {
+  if (!seg) return 0;
+  var base = String(seg.audio || "").split("/").pop();
+  if (VOICE_DUR[base]) return VOICE_DUR[base];
+  return Math.max(4, Math.round(String(seg.text || "").length / 15));
 }
-function shuffled(items) {
+var SONG_DUR = {"IWAxEpyM3q4": 145, "2Vv-BfVoq4g": 282, "S5SAZGSL6LI": 284, "8QaI-M9sxW4": 275, "MWh78SM5G7k": 283, "qsB2S4cuVOA": 179, "NCIvXUghMXc": 244, "Tgr52GdMkg4": 394, "gCadlN8fexk": 220, "nyuo9-OjNNg": 184, "jZXShlDipRo": 299, "LYsaKn8FRhc": 392, "5WxNEs9fxG0": 315, "1XqHlWsMThA": 494, "meiqsELWxNs": 335, "Hy6QJ6LJW2I": 296, "zUOaDzTmpNA": 391, "YnrN0o0lubM": 423, "hMYqNKNHj_Y": 180, "tI55Zu9uZEM": 169, "r9GrcxTGNWg": 175, "HK7bSTeQw6U": 160, "f58W_FVXBLg": 199, "2_xBCeBmaS8": 153, "pGttcnBBzW4": 151, "rTJSWmgbVwA": 196, "H1DEczvTjgE": 160, "BxFSctlohrs": 212, "FvAQG9FmYk8": 320, "YrWfwBQ8Ya0": 268, "RYBb93wksHE": 208, "7VMC2RzbAJ0": 202, "r94w2Q06yjM": 188, "Etvt6Cme8u0": 225, "7EjIdjKNRls": 319, "ILADw1aretk": 159, "hFCjGiawJi4": 194, "VsIp4-vnqlw": 174, "__ur8Ykcivw": 167, "aHBW_Nd_z8k": 118, "BpxrvcYDnf4": 190, "p4aPlYN6x1Q": 205, "15wVHmz_Aag": 191, "3L5D8by1AtI": 167, "zsFSHg2hxbc": 339, "yz9XNWEH2oI": 321, "dJ7ysapYc3M": 378, "EO3XPhzl-uE": 173, "TPm6YnDNyj0": 194, "msOI8ITTgmQ": 154, "IAWkTqqTZOw": 131, "wR3jqHayULY": 202, "yKf0iYO5eaQ": 188, "s-5RfIXRIto": 174, "BpVnbLAa5vY": 271, "Tg78bi4FFYM": 220, "QLoZhUpzNzQ": 184, "5j24imEf9UU": 286};
+function songDuration(song) {
+  var d = SONG_DUR[String(song.videoId || "")];
+  return d ? d : 200; // duração real do vídeo, em segundos
+}
+
+// ---------------------------------------------------------------------------
+// Linha do tempo determinística do dia: a ordem de falas e músicas de cada
+// programa é sorteada com uma semente do dia (muda a cada dia, igual para
+// todos os ouvintes no mesmo dia). Somando as durações, qualquer horário
+// cai num item e num segundo exatos — todo mundo ouve o mesmo ponto.
+// ---------------------------------------------------------------------------
+function hashStr(s) {
+  var h = 2166136261;
+  for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = (h * 16777619) >>> 0; }
+  return h >>> 0;
+}
+function mulberry32(seed) {
+  var a = seed >>> 0;
+  return function () {
+    a = (a + 0x6D2B79F5) >>> 0;
+    var t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function seededShuffle(items, rng) {
   var arr = items.slice();
   for (var i = arr.length - 1; i > 0; i--) {
-    var j = Math.floor(Math.random() * (i + 1));
+    var j = Math.floor(rng() * (i + 1));
     var tmp = arr[i]; arr[i] = arr[j]; arr[j] = tmp;
   }
   return arr;
 }
-function drawSongs(program, rot, count) {
-  var picks = [];
-  while (picks.length < count) {
-    if (rot.bag.length === 0) {
-      rot.bag = shuffled(program.songs);
-      if (rot.bag.length > 1 && rot.bag[0].videoId === rot.lastSongId) {
-        var tmp = rot.bag[0]; rot.bag[0] = rot.bag[1]; rot.bag[1] = tmp;
-      }
-    }
-    var next = rot.bag.shift();
-    if (!next) break;
-    var dup = false;
-    for (var i = 0; i < picks.length; i++) if (picks[i].videoId === next.videoId) dup = true;
-    if (dup) continue;
-    picks.push(next);
-    rot.lastSongId = next.videoId;
+var timelineCache = {};
+function buildProgramTimeline(program, dateKey) {
+  var key = program.id + "@" + dateKey;
+  if (timelineCache[key]) return timelineCache[key];
+  var rng = mulberry32(hashStr(dateKey + "|" + program.id));
+  var songs = seededShuffle(program.songs, rng);
+  var oi = -1, i;
+  for (i = 0; i < songs.length; i++) if (songs[i].opener) oi = i;
+  if (oi > 0) { var op = songs.splice(oi, 1)[0]; songs.unshift(op); }
+  var convs = seededShuffle(segmentsOf(program, "conversa"), rng);
+  var items = [], total = 0, sPtr = 0, cPtr = 0, lastSongId = null;
+  function pushVoice(prog, segment, type) {
+    if (!segment) return;
+    var d = voiceDuration(segment);
+    items.push({ type: type || "voice", program: prog, segment: segment, dur: d, start: total });
+    total += d;
   }
-  var alwaysSongs = program.songs.filter(function (s) { return s.always; });
-  var hasAlways = picks.some(function (p) { return p.always; });
-  if (alwaysSongs.length > 0 && picks.length > 0 && !hasAlways) {
-    var start = rot.conversaIdx % alwaysSongs.length;
-    var ordered = alwaysSongs.slice(start).concat(alwaysSongs.slice(0, start));
-    var candidate = null;
-    for (var k = 0; k < ordered.length; k++) {
-      var taken = false;
-      for (var q = 0; q < picks.length; q++) if (picks[q].videoId === ordered[k].videoId) taken = true;
-      if (!taken) { candidate = ordered[k]; break; }
+  function pushSong(song, opts) {
+    opts = opts || {};
+    var d = songDuration(song);
+    items.push({ type: "song", program: program, song: song, dur: d, start: total, block: !!opts.block, opener: !!opts.opener });
+    total += d;
+  }
+  function nextSong() {
+    if (sPtr >= songs.length) {
+      songs = seededShuffle(program.songs, rng);
+      sPtr = 0;
+      if (songs.length > 1 && songs[0].videoId === lastSongId) { var t = songs[0]; songs[0] = songs[1]; songs[1] = t; }
     }
-    if (candidate) {
-      var replaced = picks[picks.length - 1];
-      rot.bag.unshift(replaced);
-      picks[picks.length - 1] = candidate;
-      rot.lastSongId = candidate.videoId;
+    var s = songs[sPtr]; sPtr += 1; lastSongId = s.videoId;
+    return s;
+  }
+  function nextConversa() {
+    if (cPtr >= convs.length) { convs = seededShuffle(segmentsOf(program, "conversa"), rng); cPtr = 0; }
+    var s = convs[cPtr]; cPtr += 1;
+    return s;
+  }
+  function pushPresented(song) {
+    if (song.intro) pushVoice(program, song.intro, "voice");
+    pushSong(song);
+  }
+  // Abertura do programa: música do nicho dele, abertura falada e slogan.
+  var openerSong = nextSong();
+  pushSong(openerSong, { opener: true });
+  pushVoice(program, segmentOf(program, "abertura"));
+  pushVoice(program, segmentOf(program, "slogan"));
+  var despedida = segmentOf(program, "despedida");
+  var progDur = (program.endMin - program.startMin) * 60;
+  var target = progDur - voiceDuration(despedida) - 20;
+  var cycle = 0;
+  while (total < target) {
+    cycle += 1;
+    pushVoice(program, nextConversa());
+    pushPresented(nextSong());
+    pushSong(nextSong());
+    pushVoice(program, nextConversa());
+    pushVoice(program, segmentOf(program, "bloco"));
+    pushSong(nextSong(), { block: true });
+    pushSong(nextSong(), { block: true });
+    pushSong(nextSong(), { block: true });
+    var hr = Math.floor((program.startMin * 60 + total) / 3600) % 24;
+    pushVoice(program, horaSegmentForHour(program, hr));
+    if (cycle % 2 === 1) pushVoice(program, segmentOf(program, "social"));
+    pushSong(nextSong());
+    if (cycle === 1) {
+      for (i = 0; i < PROGRAMS.length; i++) pushVoice(PROGRAMS[i], segmentOf(PROGRAMS[i], "jingle"), "jingle");
     }
   }
-  return picks;
+  pushVoice(program, despedida);
+  var tl = { items: items, total: total };
+  timelineCache[key] = tl;
+  return tl;
 }
-// A abertura de um programa: ele começa com uma música do nicho dele (a
-// Vitória abre com "Meu Pedaço de Pecado", do João Gomes) e a abertura falada entra por cima dela, com a música baixinho ao fundo.
-// Vale também para a transição: o programa que entra começa do mesmo jeito.
-function openingItems(program) {
-  var rot = rotationOf(program);
+function buildTransitionTimeline(fromProg, toProg, dateKey) {
+  var items = [], total = 0, i;
+  function pushVoice(prog, segment, type) {
+    if (!segment) return;
+    var d = voiceDuration(segment);
+    items.push({ type: type || "voice", program: prog, segment: segment, dur: d, start: total });
+    total += d;
+  }
+  if (fromProg) pushVoice(fromProg, segmentOf(fromProg, "despedida"));
+  for (i = 0; i < PROGRAMS.length; i++) pushVoice(PROGRAMS[i], segmentOf(PROGRAMS[i], "jingle"), "jingle");
   var opener = null;
-  for (var i = 0; i < program.songs.length; i++) if (program.songs[i].opener) opener = program.songs[i];
-  if (!opener) opener = program.songs[0];
-  rot.bag = rot.bag.filter(function (s) { return s.videoId !== opener.videoId; });
-  rot.lastSongId = opener.videoId;
-  return [
-    { type: "song", program: program, song: opener, opener: true },
-    { type: "voice", program: program, segment: segmentOf(program, "abertura") }
-  ];
+  for (i = 0; i < toProg.songs.length; i++) if (toProg.songs[i].opener) opener = toProg.songs[i];
+  if (!opener) opener = toProg.songs[0];
+  var d = songDuration(opener);
+  items.push({ type: "song", program: toProg, song: opener, dur: d, start: total, opener: true });
+  total += d;
+  pushVoice(toProg, segmentOf(toProg, "abertura"));
+  return { items: items, total: total };
 }
-// O jingle de fim de ano completo: um verso cantado por locutor, na ordem
-// da grade — cada um na sua voz padrão.
-function jingleItems() {
-  return PROGRAMS.map(function (program) {
-    return { type: "jingle", program: program, segment: segmentOf(program, "jingle") };
-  });
-}
-// O jingle toca uma vez em cada programa da grade.
-var jingleRoundKey = null, jingleClaimed = false;
-function claimJingle(roundKey) {
-  if (jingleRoundKey !== roundKey) { jingleRoundKey = roundKey; jingleClaimed = false; }
-  if (jingleClaimed) return false;
-  jingleClaimed = true;
-  return true;
-}
-function buildCycle(program, opening, includeJingle) {
-  var rot = rotationOf(program);
-  function voice(segment) { return { type: "voice", program: program, segment: segment }; }
-  function conversa() {
-    var list = segmentsOf(program, "conversa");
-    var segment = list[rot.conversaIdx % list.length];
-    rot.conversaIdx += 1;
-    return voice(segment);
+function findIndex(tl, elapsed) {
+  var items = tl.items, i;
+  for (i = 0; i < items.length; i++) {
+    if (elapsed < items[i].start + items[i].dur) return i;
   }
-  var picks = drawSongs(program, rot, 6);
-  function song(index, block) {
-    return { type: "song", program: program, song: picks[index % picks.length], block: !!block };
-  }
-  function presentedSong(index, block) {
-    var s = picks[index % picks.length];
-    var items = [];
-    if (s.intro) items.push({ type: "voice", program: program, segment: s.intro });
-    items.push({ type: "song", program: program, song: s, block: !!block });
-    return items;
-  }
-  var items = [];
-  if (opening) items = items.concat(openingItems(program));
-  items.push(voice(segmentOf(program, "slogan")), conversa());
-  items = items.concat(presentedSong(0));
-  items.push(conversa(), song(1));
-  if (includeJingle) items = items.concat(jingleItems());
-  items.push(voice(segmentOf(program, "bloco")));
-  items = items.concat(presentedSong(2, true));
-  items.push(song(3, true), song(4, true), voice(horaSegmentAt(program, new Date())), voice(segmentOf(program, "social")), song(5));
-  return items;
+  return items.length - 1;
 }
-var JINGLE = PROGRAMS.map(function (p) {
-  var s = segmentOf(p, "jingle");
-  return { presenter: p.presenter, programName: p.name, text: s.text };
-});
-
+// A posição ao vivo agora: em que item da grade estamos e quantos segundos
+// já se passaram dentro dele. É esta conta que faz a rádio "seguir o fluxo".
+function livePosition(date) {
+  var sp = spParts(date);
+  var slot = slotAt(sp);
+  if (slot.kind === "program") {
+    var tl = buildProgramTimeline(slot.program, sp.dateKey);
+    var elapsed = sp.secOfDay - slot.program.startMin * 60;
+    var idx = findIndex(tl, elapsed);
+    return { slot: slot, items: tl.items, index: idx, offset: Math.max(0, elapsed - tl.items[idx].start), key: "prog:" + slot.program.id + "@" + sp.dateKey, sp: sp };
+  }
+  if (slot.kind === "transition") {
+    var ttl = buildTransitionTimeline(slot.from, slot.to, sp.dateKey);
+    var startSec = slot.to.startMin * 60 - TRANSITION_MINUTES * 60;
+    if (startSec < 0) startSec += 86400;
+    var el = sp.secOfDay - startSec;
+    if (el < 0) el += 86400;
+    var ti = findIndex(ttl, el);
+    return { slot: slot, items: ttl.items, index: ti, offset: Math.max(0, el - ttl.items[ti].start), key: "trans:" + slot.to.id + "@" + sp.dateKey, sp: sp };
+  }
+  return null;
+}
 // ---------------------------------------------------------------------------
-// Player: fila de itens (músicas no YouTube, falas em <audio>), com a
-// música abaixando pra 15% quando o locutor fala e subindo quando ele para.
-// Na rádio pública não há pausa nem escolha de programa: quem entra ouve
-// o que está na grade naquele horário.
+// Player ao vivo: sem pausa e sem voltar na versão pública. Ao sintonizar,
+// entra direto no ponto do relógio (com seek na música do YouTube e na fala
+// do locutor). A cada poucos segundos confere o relógio de novo e corrige
+// qualquer desvio — se sair e voltar, cai no ponto novo do fluxo.
+// A música abaixa pra 15% quando o locutor fala e sobe quando ele para.
 // ---------------------------------------------------------------------------
-var mode = { kind: "idle" }; // idle | live | jingle
-var queue = [], pos = 0, playing = false, started = false;
-var bedSong = null, loadedId = null, songShielded = true, songNotice = null;
-var voiceCur = 0, voiceDur = 0, lastVoiceSrc = null;
-var wasLiveBeforeJingle = false;
+var mode = { kind: "idle" }; // idle | live
+var items = [], pos = 0, playing = false, started = false;
+var timelineKey = null;
+var bedSong = null, bedItemIndex = -1, bedStart0 = 0;
+var loadedId = null, songShielded = true, songNotice = null;
+var voiceCur = 0, voiceDur = 0, lastVoiceSrc = null, pendingVoiceSeek = null;
+var holdUntil = 0; // até quando segurar no item atual se ele terminar antes do horário dele no relógio
+var songEnded = false; // o vídeo da música atual já acabou neste aparelho (não buscar de novo nela)
+var bedErrorId = null; // vídeo de fundo que já falhou uma vez (não recarregar em loop)
+var resyncTick = 0;
 
 var audioEl = document.getElementById("voiceAudio");
-var ytPlayer = null, ytReady = false, pendingSongId = null;
+var ytPlayer = null, ytReady = false, pendingLoad = null;
 var volume = FULL_VOLUME, fadeTimer = null;
 
-function current() { return queue[pos] || null; }
+function current() { return items[pos] || null; }
 
 function fadeVolumeTo(target) {
   if (fadeTimer) window.clearInterval(fadeTimer);
@@ -483,119 +540,244 @@ function fadeVolumeTo(target) {
     if (next === target) { window.clearInterval(fadeTimer); fadeTimer = null; }
   }, 30);
 }
-function loadVideo(song, vol) {
+function loadSongAt(song, startSec, vol) {
   loadedId = song.videoId;
-  bedSong = song;
+  songEnded = false;
+  var start = Math.max(0, Math.floor(startSec));
   if (ytReady && ytPlayer) {
-    if (vol !== undefined) { volume = vol; try { ytPlayer.setVolume(vol); } catch (e) {} }
-    try { ytPlayer.loadVideoById(song.videoId); } catch (e) {}
+    volume = vol;
+    try { ytPlayer.setVolume(vol); } catch (e) {}
+    try { ytPlayer.loadVideoById({ videoId: song.videoId, startSeconds: start }); } catch (e) {}
+    if (playing) { try { ytPlayer.playVideo(); } catch (e) {} }
   } else {
-    pendingSongId = song.videoId;
+    pendingLoad = { videoId: song.videoId, start: start, vol: vol };
   }
 }
-function ensureBed(program) {
-  if (!ytReady || !ytPlayer) return;
-  var state = -1;
-  try { state = ytPlayer.getPlayerState(); } catch (e) {}
-  if (loadedId === null || state === 0) {
-    var drawn = drawSongs(program, rotationOf(program), 1);
-    if (drawn[0]) loadVideo(drawn[0], DUCK_VOLUME);
+function findBed(idx) {
+  var i;
+  for (i = idx + 1; i < items.length; i++) if (items[i].type === "song") return i;
+  for (i = 0; i < idx; i++) if (items[i].type === "song") return i;
+  return -1;
+}
+function startItemAt(idx, offset) {
+  var cur = items[idx];
+  if (!cur) return;
+  pos = idx;
+  if (cur.type === "song") {
+    pendingVoiceSeek = null;
+    audioEl.pause();
+    loadSongAt(cur.song, offset, FULL_VOLUME);
+    fadeVolumeTo(FULL_VOLUME);
+  } else {
+    // Fala do locutor (ou verso do jingle): entra no segundo certo do áudio.
+    if (lastVoiceSrc !== cur.segment.audio) {
+      lastVoiceSrc = cur.segment.audio;
+      pendingVoiceSeek = offset;
+      voiceCur = offset; voiceDur = voiceDuration(cur.segment);
+      audioEl.src = cur.segment.audio;
+    } else {
+      pendingVoiceSeek = null;
+      try { audioEl.currentTime = Math.min(offset, Math.max(0, (audioEl.duration || offset) - 0.2)); } catch (e) {}
+      if (playing) { var pr = audioEl.play(); if (pr && pr.catch) pr.catch(function () {}); }
+    }
+    // Música de fundo, baixinho: a próxima música da linha do tempo,
+    // também já no ponto dela para todo mundo ouvir igual.
+    bedItemIndex = findBed(idx);
+    if (bedItemIndex >= 0) {
+      bedSong = items[bedItemIndex].song;
+      var span = Math.max(40, songDuration(bedSong) - 40);
+      bedStart0 = Math.floor(items[bedItemIndex].start % span);
+      var bedPos = bedStart0 + offset;
+      if (bedPos > songDuration(bedSong) - 5) bedPos = bedPos % span;
+      loadSongAt(bedSong, bedPos, DUCK_VOLUME);
+    }
+    fadeVolumeTo(DUCK_VOLUME);
   }
+  updateMediaSession();
+  render();
 }
-function startQueue(items, nextMode) {
-  queue = items; pos = 0; mode = nextMode; playing = true; started = true; songNotice = null;
-  onItemChange();
+function syncLive() {
+  var lp = livePosition(new Date());
+  if (!lp) { stopForSilence(); return; }
+  items = lp.items;
+  timelineKey = lp.key;
+  holdUntil = 0;
+  startItemAt(lp.index, lp.offset);
 }
-function stopAll() {
+function stopForSilence() {
+  items = []; pos = 0; timelineKey = null;
   audioEl.pause();
   if (fadeTimer) window.clearInterval(fadeTimer);
   if (ytReady && ytPlayer) { try { ytPlayer.pauseVideo(); } catch (e) {} }
   playing = false;
-}
-function goLive() {
-  var s = slotAt(new Date());
-  if (s.kind === "program") {
-    startQueue(buildCycle(s.program, true, claimJingle(s.program.id)), { kind: "live" });
-  } else if (s.kind === "transition") {
-    var items = [];
-    if (s.from) items.push({ type: "voice", program: s.from, segment: segmentOf(s.from, "despedida") });
-    if (claimJingle(s.to.id)) items = items.concat(jingleItems());
-    items = items.concat(openingItems(s.to));
-    startQueue(items, { kind: "live" });
-  } else {
-    // Silêncio (11h–12h): o console fica sintonizado e o próximo programa
-    // entra sozinho quando a grade virar.
-    stopAll();
-    queue = []; pos = 0; mode = { kind: "live" }; started = true;
-    render();
-  }
-}
-function goJingle() {
-  wasLiveBeforeJingle = mode.kind === "live" && queue.length > 0;
-  startQueue(jingleItems(), { kind: "jingle" });
-}
-function advance() {
-  var next = pos + 1;
-  if (next < queue.length) { pos = next; onItemChange(); return; }
-  if (mode.kind === "jingle") {
-    if (wasLiveBeforeJingle) { goLive(); }
-    else { stopAll(); queue = []; pos = 0; mode = { kind: "idle" }; render(); }
-  } else if (mode.kind === "live") {
-    var s = slotAt(new Date());
-    var curProg = queue[0] ? queue[0].program : null;
-    if (s.kind === "program" && curProg && curProg.id === s.program.id) {
-      startQueue(buildCycle(s.program, false, claimJingle(s.program.id)), { kind: "live" });
-    } else {
-      goLive();
-    }
-  }
-}
-function onItemChange() {
-  var cur = current();
-  // Fala atual (ou verso do jingle): carrega o áudio e toca.
-  var vsrc = cur && (cur.type === "voice" || cur.type === "jingle") ? cur.segment.audio : null;
-  if (vsrc !== lastVoiceSrc) {
-    lastVoiceSrc = vsrc;
-    voiceCur = 0; voiceDur = 0;
-    if (vsrc) {
-      audioEl.src = vsrc;
-      if (playing) { var pr = audioEl.play(); if (pr && pr.catch) pr.catch(function () {}); }
-    } else {
-      audioEl.pause();
-    }
-  }
-  // Música atual: entra no player se for nova; se já é a que toca de
-  // fundo sob a fala, não recarrega — só o volume sobe (logo abaixo).
-  if (cur && cur.type === "song") {
-    if (loadedId !== cur.song.videoId) { songShielded = true; loadVideo(cur.song); }
-  }
-  // Fala sem música de fundo: entra uma música do programa, baixinho.
-  if (cur && (cur.type === "voice" || cur.type === "jingle") && playing) ensureBed(cur.program);
-  // O vídeo acompanha o console.
-  if (ytReady && ytPlayer) {
-    try {
-      if (playing && mode.kind !== "idle") ytPlayer.playVideo(); else ytPlayer.pauseVideo();
-    } catch (e) {}
-  }
-  // Abaixar pra ouvir o locutor; subir quando ele para.
-  fadeVolumeTo(cur && (cur.type === "voice" || cur.type === "jingle") ? DUCK_VOLUME : FULL_VOLUME);
+  updateMediaSession();
   render();
 }
+function goLive() {
+  mode = { kind: "live" };
+  started = true;
+  playing = true;
+  syncLive();
+}
+function advance() {
+  var now = new Date();
+  var lp = livePosition(now);
+  if (!lp) { if (mode.kind === "live") stopForSilence(); return; }
+  if (lp.key === timelineKey && lp.index === pos) {
+    // O item atual terminou neste aparelho ANTES de acabar o horário dele
+    // no relógio da estação (vídeo mais curto que o esperado, por exemplo).
+    // Não avança por conta própria e nunca volta: segura neste item até o
+    // relógio virar para o próximo, e quem troca é a conferência com o
+    // relógio, na hora certa. Era o "avança agora e a ressincronia puxa de
+    // volta" que fazia a mesma música recomeçar em loop, sem parar.
+    var cur = items[pos];
+    holdUntil = now.getTime() + Math.max(0, (cur ? cur.dur : 0) - lp.offset) * 1000 + 500;
+    return;
+  }
+  items = lp.items;
+  timelineKey = lp.key;
+  holdUntil = 0;
+  startItemAt(lp.index, lp.offset);
+}
+// Conferência com o relógio: se o item mudou ou o segundo desviou, corrige.
+function resyncCheck() {
+  if (mode.kind !== "live" || !playing || !items.length) return;
+  var now = new Date();
+  var lp = livePosition(now);
+  if (!lp) return;
+  if (lp.key !== timelineKey || lp.index !== pos) {
+    // O relógio virou de item (ou de programa): acompanha o fluxo, uma vez
+    // só. Quem já está no item certo nunca é recarregado nem rebobinado.
+    items = lp.items;
+    timelineKey = lp.key;
+    holdUntil = 0;
+    startItemAt(lp.index, lp.offset);
+    return;
+  }
+  var cur = items[pos];
+  if (cur.type === "song") {
+    // Se o vídeo já acabou neste aparelho, nada de buscar nele de novo:
+    // buscar num vídeo terminado faz ele recomeçar — era o loop da
+    // abertura. Segura na capa até o relógio virar para o próximo item.
+    if (ytReady && ytPlayer && !songEnded) {
+      try {
+        var t = ytPlayer.getCurrentTime();
+        if (typeof t === "number" && Math.abs(t - lp.offset) > 8) ytPlayer.seekTo(Math.max(0, lp.offset), true);
+      } catch (e) {}
+    }
+  } else {
+    if (audioEl.duration && Math.abs((audioEl.currentTime || 0) - lp.offset) > 3.5) {
+      try { audioEl.currentTime = Math.min(lp.offset, audioEl.duration - 0.2); } catch (e) {}
+    }
+    if (ytReady && ytPlayer && bedSong) {
+      try {
+        var bt = ytPlayer.getCurrentTime();
+        var expected = bedStart0 + lp.offset;
+        if (typeof bt === "number" && Math.abs(bt - expected) > 10) ytPlayer.seekTo(Math.max(0, expected), true);
+      } catch (e) {}
+    }
+  }
+}
 
-audioEl.addEventListener("ended", function () { advance(); });
+audioEl.addEventListener("ended", function () { if (playing) advance(); });
 audioEl.addEventListener("error", function () {
   var cur = current();
-  if (cur && (cur.type === "voice" || cur.type === "jingle")) advance();
+  if (playing && cur && (cur.type === "voice" || cur.type === "jingle")) advance();
 });
 audioEl.addEventListener("timeupdate", function () {
   voiceCur = audioEl.currentTime || 0;
-  voiceDur = audioEl.duration || 0;
+  voiceDur = audioEl.duration || voiceDur;
   updateVoiceProgress();
 });
 audioEl.addEventListener("loadedmetadata", function () {
-  voiceCur = 0; voiceDur = audioEl.duration || 0;
+  voiceDur = audioEl.duration || 0;
+  if (pendingVoiceSeek !== null) {
+    var target = pendingVoiceSeek;
+    pendingVoiceSeek = null;
+    try { audioEl.currentTime = Math.min(target, Math.max(0, voiceDur - 0.2)); } catch (e) {}
+    voiceCur = target;
+  }
+  if (playing) { var pr = audioEl.play(); if (pr && pr.catch) pr.catch(function () {}); }
   updateVoiceProgress();
 });
+
+// Não pausa ao trocar de aba, minimizar ou apagar a tela: ao voltar para a
+// página, a conferência com o relógio coloca a rádio no ponto certo.
+document.addEventListener("visibilitychange", function () {
+  if (document.hidden) {
+    if (playing && ytReady && ytPlayer) { try { ytPlayer.playVideo(); } catch (e) {} }
+  } else if (mode.kind === "live" && playing) {
+    var cur = current();
+    if (cur && (cur.type === "voice" || cur.type === "jingle") && audioEl.paused) {
+      var pr = audioEl.play(); if (pr && pr.catch) pr.catch(function () {});
+    }
+    resyncCheck();
+  }
+});
+window.addEventListener("pageshow", function () {
+  if (mode.kind === "live" && playing) resyncCheck();
+});
+
+// ---------------------------------------------------------------------------
+// Media Session: nome da rádio, programa e música atual nos controles do
+// sistema (tela bloqueada, fone, central de mídia) — e o "tocar" de lá
+// sempre volta para o ponto ao vivo do relógio, nunca para onde pausou.
+// ---------------------------------------------------------------------------
+function updateMediaSession() {
+  if (!("mediaSession" in navigator)) return;
+  var cur = current();
+  try {
+    if (!started || !cur) {
+      navigator.mediaSession.metadata = new window.MediaMetadata({
+        title: "Rádio Estação Progresso",
+        artist: "A rádio que está com você e você não esquece",
+        album: "Ao vivo"
+      });
+    } else if (cur.type === "song") {
+      navigator.mediaSession.metadata = new window.MediaMetadata({
+        title: cur.song.title,
+        artist: cur.song.artist,
+        album: "Rádio Estação Progresso — " + cur.program.name + " com " + cur.program.presenter,
+        artwork: [{ src: coverSrc(cur.song), sizes: "480x360", type: "image/jpeg" }]
+      });
+    } else {
+      var art = bedSong ? [{ src: coverSrc(bedSong), sizes: "480x360", type: "image/jpeg" }] : undefined;
+      navigator.mediaSession.metadata = new window.MediaMetadata({
+        title: cur.program.name + " — ao vivo",
+        artist: cur.program.presenter + " falando agora na Rádio Estação Progresso",
+        album: "Rádio Estação Progresso",
+        artwork: art
+      });
+    }
+    navigator.mediaSession.playbackState = playing ? "playing" : "paused";
+  } catch (e) {}
+}
+if ("mediaSession" in navigator) {
+  try {
+    navigator.mediaSession.setActionHandler("play", function () {
+      playing = true;
+      if (mode.kind !== "live") { goLive(); return; }
+      syncLive();
+    });
+    navigator.mediaSession.setActionHandler("pause", function () {
+      playing = false;
+      audioEl.pause();
+      if (ytReady && ytPlayer) { try { ytPlayer.pauseVideo(); } catch (e) {} }
+      updateMediaSession();
+      render();
+    });
+    navigator.mediaSession.setActionHandler("previoustrack", function () { if (mode.kind === "live") syncLive(); });
+    navigator.mediaSession.setActionHandler("nexttrack", function () { if (mode.kind === "live") syncLive(); });
+    navigator.mediaSession.setActionHandler("seekto", function () { if (mode.kind === "live") syncLive(); });
+    navigator.mediaSession.setActionHandler("stop", function () {
+      playing = false;
+      audioEl.pause();
+      if (ytReady && ytPlayer) { try { ytPlayer.pauseVideo(); } catch (e) {} }
+      updateMediaSession();
+      render();
+    });
+  } catch (e) {}
+}
 
 // ---------------------------------------------------------------------------
 // YouTube IFrame API — o palco mostra só o vídeo (ampliado, com as faixas
@@ -609,21 +791,41 @@ function createYTPlayer() {
       onReady: function (e) {
         ytReady = true;
         e.target.setVolume(volume);
-        if (pendingSongId) { e.target.loadVideoById(pendingSongId); pendingSongId = null; }
-        var cur = current();
-        if (cur && (cur.type === "voice" || cur.type === "jingle") && playing) ensureBed(cur.program);
+        if (pendingLoad) {
+          var pl = pendingLoad; pendingLoad = null;
+          loadedId = pl.videoId; volume = pl.vol;
+          try { e.target.setVolume(pl.vol); e.target.loadVideoById({ videoId: pl.videoId, startSeconds: pl.start }); } catch (err) {}
+        } else if (playing && items.length) {
+          var cur = current();
+          if (cur && cur.type === "song" && loadedId !== cur.song.videoId) loadSongAt(cur.song, 0, FULL_VOLUME);
+          if (cur && (cur.type === "voice" || cur.type === "jingle") && bedSong && loadedId !== bedSong.videoId) loadSongAt(bedSong, bedStart0 + (audioEl.currentTime || 0), DUCK_VOLUME);
+        }
         if (playing && mode.kind !== "idle") { try { e.target.playVideo(); } catch (err) {} }
       },
       onStateChange: function (e) {
         if (!window.YT) return;
         if (e.data === window.YT.PlayerState.ENDED) {
           var cur = current();
-          if (cur && (cur.type === "voice" || cur.type === "jingle")) {
+          if (!playing || !cur) return;
+          if (cur.type === "voice" || cur.type === "jingle") {
             // A música de fundo acabou no meio da fala: entra a próxima
-            // do programa, ainda baixinho, sem interromper o locutor.
-            var drawn = drawSongs(cur.program, rotationOf(cur.program), 1);
-            if (drawn[0]) loadVideo(drawn[0], DUCK_VOLUME);
+            // música da linha do tempo, ainda baixinho, sem parar o locutor.
+            var nxt = -1, i;
+            for (i = bedItemIndex + 1; i < items.length; i++) if (items[i].type === "song") { nxt = i; break; }
+            if (nxt < 0) for (i = 0; i < items.length; i++) if (items[i].type === "song") { nxt = i; break; }
+            if (nxt >= 0) {
+              bedItemIndex = nxt;
+              bedSong = items[nxt].song;
+              bedStart0 = -(audioEl.currentTime || 0);
+              loadSongAt(bedSong, 0, DUCK_VOLUME);
+            }
           } else {
+            // A música acabou neste aparelho: marca e segura. NÃO chama
+            // seek nem recarrega este vídeo — ele só sai de cena quando o
+            // relógio da estação virar para o próximo item.
+            songEnded = true;
+            songShielded = true;
+            render();
             advance();
           }
         } else if (e.data === window.YT.PlayerState.PLAYING) {
@@ -634,12 +836,18 @@ function createYTPlayer() {
       },
       onError: function () {
         var cur = current();
-        if (cur && (cur.type === "voice" || cur.type === "jingle")) {
-          loadedId = null;
-          var drawn = drawSongs(cur.program, rotationOf(cur.program), 1);
-          if (drawn[0]) loadVideo(drawn[0], DUCK_VOLUME);
-        } else {
-          songNotice = "Este vídeo não pôde tocar aqui dentro. Pulando para a próxima música da playlist.";
+        if (!cur) return;
+        if (cur.type === "voice" || cur.type === "jingle") {
+          // Música de fundo falhou: tenta uma vez só por vídeo. Recarregar o
+          // mesmo vídeo a cada erro virava outro loop de reinício.
+          if (bedSong && bedErrorId !== bedSong.videoId) {
+            bedErrorId = bedSong.videoId;
+            loadedId = null;
+            loadSongAt(bedSong, bedStart0 + (audioEl.currentTime || 0), DUCK_VOLUME);
+          }
+        } else if (playing) {
+          songNotice = "Este vídeo não pôde tocar aqui dentro. A programação segue no horário, sem recomeçar.";
+          songEnded = true;
           advance();
         }
       }
@@ -658,7 +866,8 @@ if (window.YT && window.YT.Player) {
 }
 
 // ---------------------------------------------------------------------------
-// Renderização do console
+// Renderização do console — só o que é do ouvinte: programa e locutor no
+// ar, a música de agora com a capa e o botão de ouvir ao vivo.
 // ---------------------------------------------------------------------------
 function el(id) { return document.getElementById(id); }
 function esc(s) {
@@ -692,10 +901,12 @@ function updateVoiceProgress() {
 var lastSlotKey = null;
 function render() {
   var now = new Date();
-  var slot = slotAt(now);
-  el("clock").textContent = fmtClock(now);
-  el("dateStr").textContent = now.toLocaleDateString("pt-BR", { weekday: "long", day: "2-digit", month: "long" });
-  el("modeChip").hidden = mode.kind !== "jingle";
+  var sp = spParts(now);
+  var slot = slotAt(sp);
+  el("clock").textContent = fmtClockSP(sp);
+  el("dateStr").textContent = now.toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo", weekday: "long", day: "2-digit", month: "long" });
+  var cur0 = current();
+  el("modeChip").hidden = !(cur0 && cur0.type === "jingle");
 
   var badgeText = "FORA DO AR", badgeLive = false;
   if (slot.kind === "program") { badgeText = "NO AR"; badgeLive = true; }
@@ -704,16 +915,15 @@ function render() {
   el("onairText").textContent = badgeText;
   el("onairBadge").className = "badge font-dial" + (badgeLive ? " live" : "");
 
-  // Estado da grade quando não há programa no ar
   var ss = el("slotState");
-  if (slot.kind === "silence" && mode.kind !== "jingle") {
+  if (slot.kind === "silence") {
     ss.hidden = false;
     ss.innerHTML = "<h1 class='font-display'>Intervalo — a rádio está no ar, em silêncio</h1>" +
       "<p>Das 11h ao meio-dia não há apresentação. O próximo programa é a <strong style='color:var(--text)'>Rádio do Seu Zé</strong>, com o João, ao meio-dia.</p>";
   } else if (slot.kind === "transition") {
-    var ends = transitionEndsAt(now, slot.to);
-    var leftMs = Math.max(0, ends.getTime() - now.getTime());
-    var left = String(Math.floor(leftMs / 60000)).padStart(2, "0") + ":" + String(Math.floor((leftMs % 60000) / 1000)).padStart(2, "0");
+    var endSec = slot.to.startMin === 0 ? 86400 : slot.to.startMin * 60;
+    var leftSec = Math.max(0, Math.floor(endSec - sp.secOfDay));
+    var left = pad2(Math.floor(leftSec / 60)) + ":" + pad2(leftSec % 60);
     ss.hidden = false;
     ss.innerHTML = "<h1 class='font-display'>Transição de programa</h1>" +
       "<p>" + (slot.from ? "<strong style='color:var(--text)'>" + esc(slot.from.name) + "</strong> se despede e " : "") +
@@ -754,28 +964,20 @@ function render() {
   var vp = el("voicePanel");
   if (cur && cur.type === "voice") {
     vp.hidden = false;
-    el("voiceKicker").textContent = (cur.segment.label + " · " + cur.program.presenter + " no microfone" + (bedSong ? " · ♪ música ao fundo, baixinho" : "")).toUpperCase();
-    el("voiceText").textContent = "“" + cur.segment.text + "”";
-    el("voiceNote").textContent = cur.program.presenter + " · voz padrão da estação" + (bedSong ? " · ao fundo: " + bedSong.title + " — " + bedSong.artist + ", baixinho pra você ouvir o locutor" : "");
+    el("voiceKicker").textContent = (cur.program.name + " · " + cur.program.presenter + " falando agora, ao vivo").toUpperCase();
+    el("voiceText").textContent = cur.program.presenter + " está no ar, falando com você agora.";
+    el("voiceNote").textContent = cur.program.presenter + " · ao vivo" + (bedSong ? " · música ao fundo, baixinho" : "");
   } else {
     vp.hidden = true;
   }
   var jp = el("jinglePanel");
   if (cur && cur.type === "jingle") {
     jp.hidden = false;
-    var total = 0, idx = 0, i;
-    for (i = 0; i < queue.length; i++) if (queue[i].type === "jingle") total++;
-    for (i = 0; i <= pos && i < queue.length; i++) if (queue[i].type === "jingle") idx++;
-    el("jingleKicker").textContent = ("Jingle de fim de ano · verso " + idx + " de " + total + (bedSong ? " · ♪ música ao fundo, baixinho" : "")).toUpperCase();
+    el("jingleKicker").textContent = "JINGLE DE FIM DE ANO · NO AR AGORA";
     el("jingleWho").innerHTML = esc(cur.program.presenter) + " <span class='accent'>canta</span>";
-    el("jingleText").textContent = "“" + cur.segment.text + "”";
-    var chips = "";
-    for (i = 0; i < PROGRAMS.length; i++) {
-      var st = i < idx - 1 ? "done" : (i === idx - 1 ? "now" : "next");
-      chips += '<span class="chip font-dial ' + st + '">' + esc(PROGRAMS[i].presenter) + "</span>";
-    }
-    el("jingleChips").innerHTML = chips;
-    el("jingleNote").textContent = cur.program.presenter + " · voz padrão da estação" + (bedSong ? " · ao fundo: " + bedSong.title + " — " + bedSong.artist + ", baixinho" : "");
+    el("jingleText").textContent = "Os locutores da Rádio Estação Progresso cantando as felicitações de Ano Novo.";
+    el("jingleChips").innerHTML = "";
+    el("jingleNote").textContent = cur.program.presenter + " · ao vivo" + (bedSong ? " · música ao fundo, baixinho" : "");
   } else {
     jp.hidden = true;
   }
@@ -783,7 +985,7 @@ function render() {
   if (!cur) {
     ep.hidden = false;
     el("emptyText").textContent = slot.kind === "program" || slot.kind === "transition"
-      ? "Toque em Ouvir ao vivo para sintonizar o programa que está no ar."
+      ? "Toque em Ouvir ao vivo para sintonizar: você entra no ponto em que a programação está agora."
       : slot.kind === "silence"
         ? "A rádio está no ar, em silêncio, até o meio-dia. O próximo programa entra sozinho se você deixar esta página aberta e sintonizada."
         : "Nada tocando agora.";
@@ -791,14 +993,14 @@ function render() {
     ep.hidden = true;
   }
 
-  // Leitura da música atual
+  // A música de agora — só ela, com a capa. Nada de próximas músicas.
   var np = el("nowPlaying");
   if (cur && cur.type === "song") {
     np.hidden = false;
     el("npKicker").textContent = cur.opener ? "MÚSICA DE ABERTURA DO PROGRAMA" : (cur.block ? "BLOCO DE 3 MÚSICAS SEGUIDAS" : "TOCANDO AGORA");
     el("npTitle").textContent = cur.song.title;
     el("npArtist").textContent = "— " + cur.song.artist;
-    el("npWho").textContent = "Escolha de " + cur.program.presenter;
+    el("npWho").textContent = "No programa de " + cur.program.presenter;
     var sn = el("songNotice");
     if (songNotice) { sn.hidden = false; sn.textContent = songNotice; } else { sn.hidden = true; }
   } else {
@@ -806,28 +1008,26 @@ function render() {
   }
   updateVoiceProgress();
 
-  // Controles: na rádio pública, um toque para sintonizar — sem pausa,
-  // sem pular, sem escolher programa.
+  // Controles: um toque para sintonizar — sem pausa, sem pular, sem
+  // escolher programa. Quem entra, entra no fluxo.
   var ctl = el("controls");
   if (!started) {
     if (slot.kind === "program" || slot.kind === "transition") {
-      ctl.innerHTML = '<button type="button" class="btn-live" id="btnLive">▶ Ouvir ao vivo</button>';
+      ctl.innerHTML = '<button type="button" class="btn-live" id="btnLive">▶ Ouvir ao vivo</button>' +
+        '<span class="livenote font-dial">VOCÊ ENTRA NO PONTO EM QUE A RÁDIO ESTÁ AGORA</span>';
       el("btnLive").addEventListener("click", function () { goLive(); });
     } else {
       ctl.innerHTML = '<button type="button" class="btn-live" id="btnLive">▶ Sintonizar</button>' +
         '<span class="livenote font-dial">INTERVALO ATÉ O MEIO-DIA — O PRÓXIMO PROGRAMA ENTRA SOZINHO</span>';
       el("btnLive").addEventListener("click", function () { goLive(); });
     }
-  } else if (mode.kind === "jingle") {
-    ctl.innerHTML = '<span class="livenote font-dial">TOCANDO O JINGLE DE FIM DE ANO — DEPOIS A PROGRAMAÇÃO VOLTA SOZINHA</span>';
   } else if (mode.kind === "live") {
-    ctl.innerHTML = slot.kind === "program"
-      ? '<span class="livenote font-dial">AO VIVO · SEGUE A GRADE DA ESTAÇÃO</span>'
+    ctl.innerHTML = playing
+      ? '<span class="livenote font-dial">AO VIVO · NO PONTO ATUAL DA PROGRAMAÇÃO, IGUAL A UMA RÁDIO DE VERDADE</span>'
       : '<span class="livenote font-dial">SINTONIZADO · O PRÓXIMO PROGRAMA ENTRA SOZINHO</span>';
   } else {
     ctl.innerHTML = "";
   }
-  el("jingleBtn").textContent = mode.kind === "jingle" ? "Tocando o jingle…" : "▶ Ouvir o jingle";
 
   // Grade: destaque do que está no ar
   var rows = document.querySelectorAll("#gradeList li[data-pid]");
@@ -846,75 +1046,38 @@ function render() {
   }
 }
 
-// Relógio da estação (1s) — a grade ao vivo se resolve a partir dele; em
-// modo ao vivo, quando a grade muda de faixa, o console acompanha sozinho.
+// Relógio da estação (1s): a grade se resolve a partir dele; quando a faixa
+// muda, o console acompanha sozinho; a cada 4s, a conferência com o
+// relógio corrige qualquer desvio do ponto ao vivo.
 window.setInterval(function () {
-  var slot = slotAt(new Date());
+  var sp = spParts(new Date());
+  var slot = slotAt(sp);
   var key = slot.kind === "program" ? "program:" + slot.program.id
     : slot.kind === "transition" ? "transition:" + slot.to.id : slot.kind;
   if (lastSlotKey === null) lastSlotKey = key;
   if (key !== lastSlotKey) {
     lastSlotKey = key;
-    if (mode.kind === "live") { goLive(); return; }
+    if (mode.kind === "live") { started = true; playing = true; syncLive(); return; }
   }
+  resyncTick += 1;
+  if (resyncTick % 4 === 0) resyncCheck();
   render();
 }, 1000);
 
 // ---------------------------------------------------------------------------
-// Seções fixas: grade, programas, jingle
+// Grade do dia: só horários, nomes dos programas e locutores.
 // ---------------------------------------------------------------------------
 (function buildStatic() {
   var sorted = PROGRAMS.slice().sort(function (a, b) { return a.startMin - b.startMin; });
   var g = "";
   sorted.forEach(function (p) {
     g += '<li data-pid="' + p.id + '"><span class="gtime font-dial">' + fmtRange(p) + '</span><span><span class="gtitle">' +
-      esc(p.name) + " — " + esc(p.presenter) + '</span><span class="gdetail">' + esc(p.tagline) + "</span></span></li>";
+      esc(p.name) + " — " + esc(p.presenter) + "</span></span></li>";
     if (p.endMin === SILENT_START) {
-      g += '<li data-pid="silence"><span class="gtime font-dial">11:00 – 12:00</span><span><span class="gtitle">Intervalo</span>' +
-        '<span class="gdetail">A rádio fica no ar, em silêncio, sem apresentação.</span></span></li>';
+      g += '<li data-pid="silence"><span class="gtime font-dial">11:00 – 12:00</span><span><span class="gtitle">Intervalo</span></span></li>';
     }
   });
   el("gradeList").innerHTML = g;
-
-  var grid = "";
-  PROGRAMS.forEach(function (p) {
-    var segs = "";
-    p.segments.forEach(function (s) {
-      segs += '<li class="segtext"><span class="lbl">' + esc(s.label) + '.</span> <span class="txt">“' + esc(s.text) + '”</span></li>';
-    });
-    var songs = "";
-    p.songs.forEach(function (song) {
-      songs += '<li class="songrow"><img src="' + coverSrc(song) + '" alt="Capa do vídeo de ' + esc(song.title) + ", de " + esc(song.artist) + '" loading="lazy" width="80" height="45" />' +
-        '<span><span class="st">' + esc(song.title) + '</span><span class="sa">' + esc(song.artist) +
-        (song.opener ? " · música de abertura do programa" : "") + (song.intro ? " · o locutor apresenta antes de tocar" : "") + "</span></span></li>";
-    });
-    grid += '<article class="card"><p class="range font-dial">' + fmtRange(p) + '</p>' +
-      '<h3>' + esc(p.name) + '</h3><p class="with">com <strong>' + esc(p.presenter) + "</strong></p>" +
-      '<p class="tag">' + esc(p.tagline) + "</p>" +
-      '<div class="actions"><button type="button" class="btn-small line" data-script="' + p.id + '" aria-expanded="false">Roteiro e músicas</button></div>' +
-      '<div class="script" id="script-' + p.id + '" hidden><div><h4 class="font-dial">O QUE ' + esc(p.presenter.toUpperCase()) + ' FALA</h4><ol>' + segs + "</ol></div>" +
-      '<div><h4 class="font-dial">AS ESCOLHAS DE ' + esc(p.presenter.toUpperCase()) + "</h4><ul>" + songs + "</ul></div></div></article>";
-  });
-  el("programGrid").innerHTML = grid;
-  var btns = document.querySelectorAll("[data-script]");
-  for (var i = 0; i < btns.length; i++) {
-    btns[i].addEventListener("click", function () {
-      var panel = el("script-" + this.getAttribute("data-script"));
-      var open = panel.hidden;
-      panel.hidden = !open;
-      this.setAttribute("aria-expanded", String(open));
-      this.textContent = open ? "Esconder roteiro" : "Roteiro e músicas";
-    });
-  }
-
-  var jl = "";
-  JINGLE.forEach(function (part, i) {
-    jl += '<li><p class="kicker font-dial">VERSO ' + (i + 1) + " · " + esc(part.programName.toUpperCase()) + '</p>' +
-      '<p class="who">' + esc(part.presenter) + ' <span class="accent">canta</span></p>' +
-      '<p class="verse">“' + esc(part.text) + '”</p></li>';
-  });
-  el("jingleList").innerHTML = jl;
-  el("jingleBtn").addEventListener("click", function () { goJingle(); });
 })();
 
 // ---------------------------------------------------------------------------
